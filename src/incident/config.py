@@ -33,10 +33,26 @@ class Settings(BaseSettings):
     slack_channel: str = "#incidents"
     jira_url: str = ""
     jira_api_token: str = ""
+    jira_user_email: str = ""
     jira_project_key: str = "INC"
     docs_path: str = "/data/docs"
 
-    cors_origins: list[str] = Field(default_factory=lambda: ["*"])
+    # Google Cloud Logging
+    gcp_project_id: str = ""
+    gcp_log_filter: str = ""  # e.g. resource.type="k8s_container" AND severity>=ERROR
+    google_application_credentials: str = ""  # path to service account JSON
+
+    # Logs fallback: Loki
+    loki_url: str = ""
+    loki_query: str = '{namespace="production"} |= "error"'
+
+    # Bootstrap: one-time token to create first admin (empty = first registration becomes admin)
+    bootstrap_token: str = ""
+
+    # Require explicit provider credentials in production (no stub success)
+    strict_integrations: bool = False
+
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000", "http://localhost:8000"])
     rate_limit: str = "100/minute"
 
 

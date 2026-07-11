@@ -4,6 +4,11 @@ from incident.config import get_settings
 from incident.infrastructure.providers.base import NotificationProvider, NotificationResult
 
 
+def _strict_mode() -> bool:
+    settings = get_settings()
+    return settings.strict_integrations or settings.environment in ("production", "staging")
+
+
 class SlackProvider(NotificationProvider):
     def __init__(self, token: str | None = None, channel: str | None = None) -> None:
         settings = get_settings()
@@ -12,6 +17,12 @@ class SlackProvider(NotificationProvider):
 
     async def send(self, channel: str, message: str, metadata: dict | None = None) -> NotificationResult:
         if not self._token or self._token == "xoxb-...":
+            if _strict_mode():
+                return NotificationResult(
+                    success=False,
+                    channel=channel,
+                    error="Slack not configured (set SLACK_BOT_TOKEN)",
+                )
             return NotificationResult(success=True, channel=channel, message_id="stub")
 
         target = channel if channel.startswith("#") or channel.startswith("C") else self._channel

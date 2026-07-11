@@ -65,6 +65,7 @@ async def test_create_and_get_incident(test_app):
 
 @pytest.mark.asyncio
 async def test_login(database_url, postgres_available):
+    engine = create_async_engine(database_url, echo=False)
     session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
     async with engine.begin() as conn:

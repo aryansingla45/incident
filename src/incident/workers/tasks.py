@@ -5,8 +5,7 @@ from incident.application.document_service import DocumentService
 from incident.application.investigation_service import InvestigationService
 from incident.domain.rag import IngestDocumentRequest
 from incident.infrastructure.db.session import async_session_factory
-from incident.infrastructure.embeddings.mock_embeddings import MockEmbeddingProvider
-from incident.infrastructure.llm.mock_provider import MockLLMProvider
+from incident.infrastructure.factory import create_embedding_provider, create_llm_provider
 from incident.infrastructure.providers.registry import get_provider_registry
 from incident.workers.celery_app import celery_app
 
@@ -21,8 +20,8 @@ async def _run_investigation(incident_id: str) -> dict:
         service = InvestigationService(
             session,
             get_provider_registry(),
-            MockLLMProvider(),
-            MockEmbeddingProvider(),
+            create_llm_provider(),
+            create_embedding_provider(),
         )
         result = await service.run(uuid.UUID(incident_id))
         await session.commit()
@@ -44,7 +43,7 @@ async def _ingest_document(
     title: str, source_path: str, content: str, service_name: str | None
 ) -> str:
     async with async_session_factory() as session:
-        service = DocumentService(session, MockEmbeddingProvider())
+        service = DocumentService(session, create_embedding_provider())
         doc_id = await service.ingest(
             IngestDocumentRequest(
                 title=title,
@@ -63,12 +62,14 @@ def reindex_document_task(self, document_id: str) -> str:
 
 
 async def _reindex_document(document_id: str) -> str:
-    from sqlalchemy import select
+    from sqlalchemy import select, text
 
     from incident.infrastructure.db.models import Document, DocumentChunk, Embedding
     from incident.infrastructure.db.repositories.document_repository import DocumentRepository
     from incident.rag.ingestion.chunker import chunk_sections
     from incident.rag.ingestion.parsers import parse_file
+
+    embedder = create_embedding_provider()
 
     async with async_session_factory() as session:
         result = await session.execute(
@@ -87,7 +88,6 @@ async def _reindex_document(document_id: str) -> str:
 
         sections = parse_file(doc.source_path, "")
         chunks = chunk_sections(sections) if sections else []
-        embedder = MockEmbeddingProvider()
         vectors = await embedder.embed([c["content"] for c in chunks]) if chunks else []
 
         for chunk_data, vector in zip(chunks, vectors):
@@ -97,7 +97,16 @@ async def _reindex_document(document_id: str) -> str:
                 chunk_data["content"],
                 chunk_data.get("section"),
             )
-            session.add(Embedding(chunk_id=chunk.id, model="embedding", vector=vector))
+            await session.execute(
+                text(
+                    "UPDATE document_chunks SET search_vector = "
+                    "to_tsvector('english', :content) WHERE id = :id"
+                ),
+                {"content": chunk_data["content"], "id": chunk.id},
+            )
+            session.add(
+                Embedding(chunk_id=chunk.id, model=embedder.__class__.__name__, vector=vector)
+            )
 
         await session.commit()
         return document_id

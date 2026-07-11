@@ -20,7 +20,18 @@ async def test_metrics_agent():
 
 
 @pytest.mark.asyncio
-async def test_root_cause_agent():
+async def test_similar_incident_agent_without_session():
+    from incident.agents import similar_incident_agent
+
+    state: InvestigationState = {
+        "alert": {"title": "Database connection timeout"},
+        "incident_id": "00000000-0000-0000-0000-000000000001",
+    }
+    deps = AgentDeps(providers=ProviderRegistry(), llm=MockLLMProvider())
+    output = await similar_incident_agent.run(state, deps)
+    assert output.agent_name == "similar_incident_agent"
+    assert "skipped" in output.summary.lower()
+
     state: InvestigationState = {
         "alert": {"title": "API Error Rate > 12%"},
         "agent_outputs": {

@@ -1,11 +1,9 @@
 import uuid
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from incident.domain.rag import Citation, DocumentSearchQuery, RetrievedChunkResult
-from incident.infrastructure.db.models import Document, DocumentChunk, Embedding
+from incident.domain.rag import DocumentSearchQuery, RetrievedChunkResult
 from incident.infrastructure.embeddings.base import EmbeddingProvider
 
 
@@ -14,27 +12,28 @@ class VectorSearch:
         self._session = session
         self._embedder = embedder
 
-    async def search(
-        self,
-        query: DocumentSearchQuery,
-    ) -> list[RetrievedChunkResult]:
+    async def search(self, query: DocumentSearchQuery) -> list[RetrievedChunkResult]:
+        from incident.domain.rag import Citation
+
         vector = await self._embedder.embed_query(query.query)
         vector_str = "[" + ",".join(str(v) for v in vector) + "]"
 
-        sql = text("""
+        tag_filter = ""
+        params: dict = {"vector": vector_str, "limit": query.limit, "service_name": query.service_name}
+        if query.service_name:
+            tag_filter = "AND d.service_name = :service_name"
+
+        sql = text(f"""
             SELECT dc.id, dc.content, dc.section, d.title, d.id as doc_id,
-                   1 - (e.vector <=> :vector) as score
+                   1 - (e.vector <=> :vector::vector) as score
             FROM document_chunks dc
             JOIN embeddings e ON e.chunk_id = dc.id
             JOIN documents d ON d.id = dc.document_id
-            WHERE (:service_name IS NULL OR d.service_name = :service_name)
-            ORDER BY e.vector <=> :vector
+            WHERE 1=1 {tag_filter}
+            ORDER BY e.vector <=> :vector::vector
             LIMIT :limit
         """)
-        result = await self._session.execute(
-            sql,
-            {"vector": vector_str, "service_name": query.service_name, "limit": query.limit},
-        )
+        result = await self._session.execute(sql, params)
         rows = result.fetchall()
         return [
             RetrievedChunkResult(
@@ -59,31 +58,74 @@ class FullTextSearch:
         self._session = session
 
     async def search(self, query: DocumentSearchQuery) -> list[RetrievedChunkResult]:
-        stmt = (
-            select(DocumentChunk, Document)
-            .join(Document, Document.id == DocumentChunk.document_id)
-            .where(DocumentChunk.content.ilike(f"%{query.query}%"))
-        )
+        from incident.domain.rag import Citation
+
+        tag_filter = ""
+        params: dict = {"query": query.query, "limit": query.limit}
         if query.service_name:
-            stmt = stmt.where(Document.service_name == query.service_name)
-        stmt = stmt.limit(query.limit)
-        result = await self._session.execute(stmt)
-        rows = result.all()
+            tag_filter = "AND d.service_name = :service_name"
+            params["service_name"] = query.service_name
+
+        sql = text(f"""
+            SELECT dc.id, dc.content, dc.section, d.title, d.id as doc_id,
+                   ts_rank_cd(dc.search_vector, plainto_tsquery('english', :query)) as score
+            FROM document_chunks dc
+            JOIN documents d ON d.id = dc.document_id
+            WHERE dc.search_vector @@ plainto_tsquery('english', :query)
+            {tag_filter}
+            ORDER BY score DESC
+            LIMIT :limit
+        """)
+        try:
+            result = await self._session.execute(sql, params)
+        except Exception:
+            # Fallback if migration not applied
+            from sqlalchemy import select
+            from incident.infrastructure.db.models import Document, DocumentChunk
+
+            stmt = (
+                select(DocumentChunk, Document)
+                .join(Document, Document.id == DocumentChunk.document_id)
+                .where(DocumentChunk.content.ilike(f"%{query.query}%"))
+            )
+            if query.service_name:
+                stmt = stmt.where(Document.service_name == query.service_name)
+            stmt = stmt.limit(query.limit)
+            result = await self._session.execute(stmt)
+            rows = result.all()
+            return [
+                RetrievedChunkResult(
+                    chunk_id=chunk.id,
+                    content=chunk.content,
+                    score=1.0,
+                    rank=i + 1,
+                    citation=Citation(
+                        document_id=doc.id,
+                        chunk_id=chunk.id,
+                        title=doc.title,
+                        section=chunk.section,
+                        citation_text=f"[doc:{doc.title}#{chunk.section or 'content'}]",
+                    ),
+                )
+                for i, (chunk, doc) in enumerate(rows)
+            ]
+
+        rows = result.fetchall()
         return [
             RetrievedChunkResult(
-                chunk_id=chunk.id,
-                content=chunk.content,
-                score=1.0,
+                chunk_id=row.id,
+                content=row.content,
+                score=float(row.score),
                 rank=i + 1,
                 citation=Citation(
-                    document_id=doc.id,
-                    chunk_id=chunk.id,
-                    title=doc.title,
-                    section=chunk.section,
-                    citation_text=f"[doc:{doc.title}#{chunk.section or 'content'}]",
+                    document_id=row.doc_id,
+                    chunk_id=row.id,
+                    title=row.title,
+                    section=row.section,
+                    citation_text=f"[doc:{row.title}#{row.section or 'content'}]",
                 ),
             )
-            for i, (chunk, doc) in enumerate(rows)
+            for i, row in enumerate(rows)
         ]
 
 
@@ -113,11 +155,42 @@ def reciprocal_rank_fusion(
 
 class HybridRetriever:
     def __init__(self, session: AsyncSession, embedder: EmbeddingProvider) -> None:
+        self._session = session
+        self._embedder = embedder
         self._vector = VectorSearch(session, embedder)
         self._fulltext = FullTextSearch(session)
 
-    async def search(self, query: DocumentSearchQuery) -> list[RetrievedChunkResult]:
+    async def search(
+        self,
+        query: DocumentSearchQuery,
+        incident_id: uuid.UUID | None = None,
+    ) -> list[RetrievedChunkResult]:
+        from incident.infrastructure.db.models import RetrievedChunk, RetrievalLog
+
         vector_results = await self._vector.search(query)
         fulltext_results = await self._fulltext.search(query)
         merged = reciprocal_rank_fusion([vector_results, fulltext_results])
-        return merged[: query.limit]
+        results = merged[: query.limit]
+
+        # Audit retrieval
+        log = RetrievalLog(
+            incident_id=incident_id,
+            query=query.query,
+            retrieval_type="hybrid",
+            filters={"service_name": query.service_name, "tags": query.tags},
+        )
+        self._session.add(log)
+        await self._session.flush()
+
+        for i, r in enumerate(results):
+            self._session.add(
+                RetrievedChunk(
+                    retrieval_log_id=log.id,
+                    chunk_id=r.chunk_id,
+                    score=r.score,
+                    rank=i + 1,
+                    citation=r.citation.citation_text,
+                )
+            )
+
+        return results

@@ -11,6 +11,7 @@ from incident.config import get_settings
 from incident.infrastructure.db.models import User, UserRole
 from incident.infrastructure.db.session import async_session_factory
 from incident.infrastructure.embeddings.base import EmbeddingProvider
+from incident.infrastructure.factory import create_embedding_provider, create_llm_provider
 from incident.infrastructure.llm.base import LLMProvider
 from incident.infrastructure.providers.registry import ProviderRegistry, get_provider_registry
 
@@ -32,23 +33,11 @@ def get_providers() -> ProviderRegistry:
 
 
 def get_llm() -> LLMProvider:
-    from incident.infrastructure.llm.mock_provider import MockLLMProvider
-
-    settings = get_settings()
-    if settings.openai_api_key and settings.openai_api_key != "sk-...":
-        from incident.infrastructure.llm.openai_provider import OpenAILLMProvider
-        return OpenAILLMProvider()
-    return MockLLMProvider()
+    return create_llm_provider()
 
 
 def get_embedder() -> EmbeddingProvider:
-    from incident.infrastructure.embeddings.mock_embeddings import MockEmbeddingProvider
-
-    settings = get_settings()
-    if settings.openai_api_key and settings.openai_api_key != "sk-...":
-        from incident.infrastructure.embeddings.openai_embeddings import OpenAIEmbeddingProvider
-        return OpenAIEmbeddingProvider()
-    return MockEmbeddingProvider()
+    return create_embedding_provider()
 
 
 async def get_current_user(

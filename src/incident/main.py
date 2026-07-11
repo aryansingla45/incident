@@ -12,6 +12,7 @@ from incident.api.routers import auth, documents, health, incidents, investigati
 from incident.config import Settings, get_settings
 from incident.infrastructure.observability.logging import setup_logging
 from incident.infrastructure.providers.setup import configure_providers
+from incident.infrastructure.startup import validate_production_settings
 
 limiter = Limiter(key_func=get_remote_address)
 
@@ -20,6 +21,7 @@ limiter = Limiter(key_func=get_remote_address)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     setup_logging(settings.log_level)
+    validate_production_settings()
     configure_providers()
     yield
 

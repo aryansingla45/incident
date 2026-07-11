@@ -7,6 +7,7 @@ from slowapi.util import get_remote_address
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from incident.api.deps import get_db, require_role
+from incident.application.audit_service import AuditService
 from incident.application.incident_service import IncidentService
 from incident.domain.incident import CreateIncident, IncidentSeverity, IncidentSummary
 from incident.infrastructure.db.models import User, UserRole
@@ -33,6 +34,14 @@ async def create_incident(
 ):
     service = IncidentService(session)
     incident = await service.create_incident(CreateIncident(**body.model_dump()))
+    audit = AuditService(session)
+    await audit.log(
+        "incident_created",
+        "incident",
+        str(incident.id),
+        user.id,
+        {"title": body.title, "severity": body.severity.value},
+    )
     return IncidentSummary.model_validate(incident)
 
 

@@ -93,3 +93,60 @@ class IncidentRepository:
         incident.resolutions = resolutions
         await self._session.flush()
         return incident
+
+    async def find_similar(
+        self,
+        query_text: str,
+        exclude_id: uuid.UUID | None = None,
+        limit: int = 5,
+    ) -> list[dict]:
+        from sqlalchemy import text
+
+        params: dict = {"query": query_text, "limit": limit}
+        exclude_clause = ""
+        if exclude_id:
+            exclude_clause = "AND id != :exclude_id"
+            params["exclude_id"] = exclude_id
+
+        try:
+            sql = text(f"""
+                SELECT id, title, severity, status, report_markdown, root_causes, resolutions,
+                       ts_rank_cd(search_vector, plainto_tsquery('english', :query)) as rank
+                FROM incidents
+                WHERE search_vector @@ plainto_tsquery('english', :query)
+                AND status IN ('resolved', 'closed')
+                {exclude_clause}
+                ORDER BY rank DESC
+                LIMIT :limit
+            """)
+            result = await self._session.execute(sql, params)
+            rows = result.fetchall()
+            return [
+                {
+                    "incident_id": str(row.id),
+                    "title": row.title,
+                    "severity": row.severity,
+                    "resolution": (row.resolutions or {}).get("actions", row.root_causes),
+                    "report_excerpt": (row.report_markdown or "")[:500],
+                    "rank": float(row.rank),
+                }
+                for row in rows
+            ]
+        except Exception:
+            stmt = select(Incident).where(
+                Incident.status.in_([IncidentStatus.RESOLVED, IncidentStatus.CLOSED])
+            )
+            if exclude_id:
+                stmt = stmt.where(Incident.id != exclude_id)
+            stmt = stmt.order_by(Incident.created_at.desc()).limit(limit)
+            result = await self._session.execute(stmt)
+            return [
+                {
+                    "incident_id": str(i.id),
+                    "title": i.title,
+                    "severity": i.severity.value,
+                    "resolution": i.resolutions,
+                    "report_excerpt": (i.report_markdown or "")[:500],
+                }
+                for i in result.scalars()
+            ]

@@ -21,6 +21,20 @@ make seed
 
 Default admin (after seed): `admin@incident.local` / `admin123`
 
+## Documentation
+
+Full technical documentation is in [`docs/`](docs/README.md):
+
+| Document | Description |
+|----------|-------------|
+| [ARD](docs/ARD.md) | Architecture Requirements |
+| [TRD](docs/TRD.md) | Technical Requirements |
+| [DDD](docs/DDD.md) | Domain-Driven Design |
+| [DDDD](docs/DDDD.md) | Detailed Design |
+| [API-SPEC](docs/API-SPEC.md) | REST API Specification |
+| [DEPLOYMENT](docs/DEPLOYMENT.md) | Deployment Guide |
+| [ADR](docs/adr/README.md) | Architecture Decision Records |
+
 ## Architecture
 
 - **FastAPI** REST API with SSE streaming

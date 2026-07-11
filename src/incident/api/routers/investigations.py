@@ -1,9 +1,12 @@
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from incident.api.deps import get_db, get_embedder, get_llm, get_providers, require_role
+from incident.application.audit_service import AuditService
+from incident.application.feedback_service import FeedbackService
 from incident.application.incident_service import IncidentService
 from incident.application.investigation_service import InvestigationService
 from incident.infrastructure.db.models import User, UserRole
@@ -12,6 +15,12 @@ from incident.infrastructure.llm.base import LLMProvider
 from incident.infrastructure.providers.registry import ProviderRegistry
 
 router = APIRouter(prefix="/api/v1/incidents", tags=["investigations"])
+
+
+class FeedbackRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=5000)
+    rating: int | None = Field(default=None, ge=1, le=5)
+    accept_report: bool = False
 
 
 async def _run_investigation_task(
@@ -45,6 +54,8 @@ async def trigger_investigation(
         raise HTTPException(status_code=404, detail="Incident not found")
 
     await service.mark_investigating(incident_id)
+    audit = AuditService(session)
+    await audit.log("investigation_started", "incident", str(incident_id), user.id)
 
     # Run synchronously in dev/test; Celery handles in production
     import os
@@ -56,3 +67,33 @@ async def trigger_investigation(
     from incident.workers.tasks import run_investigation_task
     task = run_investigation_task.delay(str(incident_id))
     return {"status": "queued", "incident_id": str(incident_id), "task_id": task.id}
+
+
+@router.post("/{incident_id}/feedback")
+async def submit_feedback(
+    incident_id: uuid.UUID,
+    body: FeedbackRequest,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role(UserRole.SRE, UserRole.ADMIN)),
+):
+    service = FeedbackService(session)
+    try:
+        result = await service.submit_feedback(
+            incident_id,
+            user.id,
+            body.content,
+            rating=body.rating,
+            accept_report=body.accept_report,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+    audit = AuditService(session)
+    await audit.log(
+        "feedback_submitted",
+        "incident",
+        str(incident_id),
+        user.id,
+        {"rating": body.rating, "accept_report": body.accept_report},
+    )
+    return result

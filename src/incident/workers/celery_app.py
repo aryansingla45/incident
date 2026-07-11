@@ -23,4 +23,13 @@ celery_app.conf.update(
 
 celery_app.autodiscover_tasks(["incident.workers"])
 
+from celery.signals import worker_process_init
+
 from incident.workers import tasks  # noqa: F401, E402
+
+
+@worker_process_init.connect
+def init_worker(**_kwargs) -> None:
+    from incident.infrastructure.providers.setup import configure_providers
+
+    configure_providers()
