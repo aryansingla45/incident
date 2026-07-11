@@ -17,10 +17,12 @@ RUN pip install --no-cache-dir /wheels/*.whl && rm -rf /wheels
 COPY alembic ./alembic
 COPY alembic.ini ./
 COPY scripts ./scripts
+RUN chmod +x scripts/entrypoint.sh
 
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app/src
 
 EXPOSE 8000
 
+ENTRYPOINT ["sh", "scripts/entrypoint.sh"]
 CMD ["uvicorn", "incident.main:app", "--host", "0.0.0.0", "--port", "8000"]

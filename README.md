@@ -5,13 +5,8 @@ Autonomous AI Incident Response platform that assists SREs during production inc
 ## Quick Start
 
 ```bash
-# Copy environment file
 cp .env.example .env
-
-# Start all services
 docker compose up --build
-
-# Health check
 curl http://localhost:8000/health
 ```
 
@@ -19,8 +14,12 @@ curl http://localhost:8000/health
 
 ```bash
 pip install -e ".[dev]"
-pytest
+make test
+make migrate
+make seed
 ```
+
+Default admin (after seed): `admin@incident.local` / `admin123`
 
 ## Architecture
 
@@ -30,11 +29,42 @@ pytest
 - **Celery + Redis** for background jobs
 - **Clean Architecture** with provider abstractions
 
-## API
+## API Endpoints
 
-- `GET /health` - Liveness probe
-- `GET /ready` - Readiness probe
-- `POST /api/v1/incidents` - Create incident
-- `POST /api/v1/incidents/{id}/investigate` - Trigger investigation
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/health` | GET | Liveness probe |
+| `/ready` | GET | Readiness probe |
+| `/metrics` | GET | Prometheus metrics |
+| `/api/v1/auth/token` | POST | JWT login |
+| `/api/v1/incidents` | POST/GET | Create/list incidents |
+| `/api/v1/incidents/{id}` | GET | Incident details |
+| `/api/v1/incidents/{id}/investigate` | POST | Trigger investigation |
+| `/api/v1/incidents/{id}/timeline` | GET | Event timeline |
+| `/api/v1/incidents/{id}/agents` | GET | Agent outputs |
+| `/api/v1/incidents/{id}/report` | GET | Generated report |
+| `/api/v1/incidents/{id}/stream` | GET | SSE progress |
+| `/api/v1/documents/upload` | POST | Upload documentation |
+| `/api/v1/documents/search` | GET | Search documentation |
+| `/api/v1/providers` | GET/POST | Configure providers |
 
-See `.env.example` for configuration options.
+## Investigation Flow
+
+```
+Alert → Incident → LangGraph Agents → Root Cause → Resolution → Report → Slack/Jira
+```
+
+Agents: Metrics, Logs, Kubernetes, Deployment, Git, Documentation, Similar Incidents, Root Cause, Resolution, Report, Notification.
+
+## Testing
+
+```bash
+# Unit tests (no Docker required)
+python -m pytest tests/unit -v
+
+# Integration tests (requires PostgreSQL)
+docker compose up postgres -d
+python -m pytest tests/ -v
+```
+
+Set `CELERY_EAGER=true` for synchronous investigation in tests.
